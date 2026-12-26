@@ -4,7 +4,7 @@
 
 Zero external SDR hardware. Zero dynamic heap in DSP loops. Strictly receive-only (`no_tx.cmake` verified post-link).
 
-## Capabilities (`v1.2.0`)
+## Capabilities (`v1.2.1`)
 
 1. **Universal FDD + TDD 4G LTE Cell Search & 1/2/4-Port PBCH/MIB (`main/noradar/noradar_lte.c`)**
    - `16 MS/s` -> CIC2 `/16` (`1.000 MS/s`) FFT PSS search (Zadoff-Chu roots `{25, 29, 34}`), arbitrary `mix_hz` offset tuning, 4-block phase-discriminator CFO refinement (`~15 Hz`).

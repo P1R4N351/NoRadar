@@ -250,16 +250,41 @@ static void test_dual_carrier_80m_superres(void)
 		       (double)res.peaks[i].range_m, (double)res.peaks[i].rel_db);
 	}
 	assert(res.dual_lock);
+	assert(res.xcoh_valid);
 	assert(res.fwhm_single_m > 50.0f);   /* Delta #27 single-carrier control: blurred >50 m! */
 	assert(res.fwhm_clean_m <= 12.0f);   /* Dual-carrier CLEAN: <=12 m! */
 	assert(res.n_peaks >= 2U);
 	assert(fabsf(res.peaks[1].range_m - 24.4f) <= 5.0f);
+
+	/* Delta #27 regression 1: constant +8400 cyc (+35 us) DMA latency on all pulses. */
+	for (uint16_t m = 0U; m < 64U; m++) {
+		ap_pulses[m].timing_err_cyc = 8400;
+	}
+	assert(noradar_process_dual80_cpi(ap_pulses, 64U, 94, 25, -15.0e6f, 94, 25, +15.0e6f,
+					  0.0f, 200.0f, &ap_ws, &res));
+	printf("  NoAperture +8400cyc latency: dual=%d xcoh_valid=%d coh=[%.1f,%.1f]dB xcoh=%.1fdB fwhm=%.1fm peak1=%.1fm\n",
+	       res.dual_lock ? 1 : 0, res.xcoh_valid ? 1 : 0, (double)res.coh1_db,
+	       (double)res.coh2_db, (double)res.xcoh_db, (double)res.fwhm_clean_m,
+	       (double)res.peaks[1].range_m);
+	assert(res.dual_lock && res.xcoh_valid && res.xcoh_db >= 17.0f);
+	assert(res.fwhm_clean_m <= 8.0f && res.n_peaks >= 2U &&
+	       fabsf(res.peaks[1].range_m - 24.4f) <= 5.0f);
+
+	/* Delta #27 regression 2: all-zero input must NOT report vacuous xcoh=+18.1 dB or -inf. */
+	memset(ap_pulses, 0, sizeof(ap_pulses));
+	assert(noradar_process_dual80_cpi(ap_pulses, 64U, 94, 25, -15.0e6f, 94, 25, +15.0e6f,
+					  0.0f, 200.0f, &ap_ws, &res));
+	assert(!res.dual_lock && !res.xcoh_valid && res.xcoh_db <= -80.0f);
+	assert(isfinite(res.snr1_db) && isfinite(res.snr2_db));
+	printf("  NoAperture zero-IQ guard: dual=%d xcoh_valid=%d xcoh=%.1fdB snr=[%.1f,%.1f]dB\n",
+	       res.dual_lock ? 1 : 0, res.xcoh_valid ? 1 : 0, (double)res.xcoh_db,
+	       (double)res.snr1_db, (double)res.snr2_db);
 	printf("[PASS] 80 MS/s dual-carrier interferometer & 1D CLEAN super-resolution\n");
 }
 
 int main(void)
 {
-	printf("=== NoRadar v1.2.0 (Passive Cellular Bistatic Radar + 2-Phase MTI + 80M NoAperture) Host Suite ===\n");
+	printf("=== NoRadar v1.2.1 (Passive Cellular Bistatic Radar + 2-Phase MTI + 80M NoAperture) Host Suite ===\n");
 	test_fdd_tdd_4port_mib();
 	test_multipath_tomography();
 	test_bistatic_radar_random_lo_phase();
