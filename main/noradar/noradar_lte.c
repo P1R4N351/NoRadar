@@ -48,10 +48,18 @@ void noradar_fft_radix2(float *buf, int n, int dir)
 			buf[2 * j + 1] = ti;
 		}
 	}
-	for (int len = 2; len <= n; len <<= 1) {
-		const double ang = (double)dir * (2.0 * NR_PI) / (double)len;
-		const float wr_s = (float)cos(ang);
-		const float wi_s = (float)sin(ang);
+	static const float tw_c[13] = {
+		1.0f, -1.0f, 0.0f, 0.70710678f, 0.92387953f, 0.98078528f, 0.99518473f,
+		0.99879546f, 0.99969882f, 0.99992470f, 0.99998118f, 0.99999529f, 0.99999882f,
+	};
+	static const float tw_s[13] = {
+		0.0f, 0.0f, 1.0f, 0.70710678f, 0.38268343f, 0.19509032f, 0.09801714f,
+		0.04906767f, 0.02454123f, 0.01227154f, 0.00613588f, 0.00306796f, 0.00153398f,
+	};
+	for (int stage = 1; (1 << stage) <= n && stage < 13; stage++) {
+		const int len = 1 << stage;
+		const float wr_s = tw_c[stage];
+		const float wi_s = (dir < 0) ? -tw_s[stage] : tw_s[stage];
 		const int half = len >> 1;
 		for (int i = 0; i < n; i += len) {
 			float wr = 1.0f, wi = 0.0f;
@@ -533,7 +541,7 @@ int noradar_identify_16m(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 	int n1 = 0;
 	int found = 0;
 	for (int r = 0; r < 3 && found < max_out; r++) {
-		if (hit.cand[r][0].metric < 0.25f) continue;
+		if (hit.cand[r][0].metric < 0.18f) continue;
 		if (n1 == 0) {
 			n1 = noradar_mix_decim(words, n, NORADAR_DEC_16M, NORADAR_DEC_16M / 2,
 					       mix_hz, ws->x1, 1024);
@@ -556,7 +564,7 @@ int noradar_identify_16m(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 				best_half = half;
 			}
 		}
-		if (best_s.metric < 0.22f || best_s.metric < 1.8f * best_s.second) continue;
+		if (best_s.metric < 0.18f || best_s.metric < 1.75f * best_s.second) continue;
 		if (fabsf(best_p.cfo_hz) > 55000.0f) continue;
 		const float *x = best_half ? ws->x1 : ws->x0;
 		float e = 0.0f;
