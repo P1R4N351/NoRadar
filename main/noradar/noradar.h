@@ -85,6 +85,7 @@ typedef struct {
 	int phich_ext;
 	int phich_res;
 	int pss_raw_pos;   /* useful-part PSS start in 16 MS/s words */
+	int pbch_u0_exact; /* CP-refined PBCH slot 1 sym 0 useful start in 16 MS/s words */
 	bool half_phase;   /* true if 8-sample phase won */
 	float sss_metric;
 	float pss_metric;
@@ -119,6 +120,7 @@ typedef struct {
 	int pbch_wmap[120];
 	int16_t vit_soft[120];
 	int32_t vit_pm[2][64];
+	float last_best_pss;
 	bool refs_ready;
 	int g_dir;
 } noradar_lte_ws_t;
@@ -226,6 +228,7 @@ uint64_t noradar_pss_to_pbch_cyc(noradar_layout_t layout, int sf);
 #define NORADAR_FRAME_10MS_CYC       2400000ULL  /* 10000 us * 240 */
 
 /* Wideband 40 MS/s Passive Bistatic Range-Doppler Radar & 4-Port MIMO Multipath Tomograph. */
+int noradar_refine_cp_40m(const uint32_t *words, int n, int nominal_u0, int radius);
 bool noradar_process_cpi(const noradar_pulse_t *pulses, uint16_t n_pulses,
 			 const noradar_mimo_aux_t *mimo_aux, uint16_t n_mimo,
 			 int pci, int nprb, int ports, float prf_hz,

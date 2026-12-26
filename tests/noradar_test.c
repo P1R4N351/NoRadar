@@ -51,11 +51,14 @@ static void test_fdd_tdd_4port_mib(void)
 	assert(found[0].pci == 317 && found[0].layout == NORADAR_FDD_NORMAL && found[0].sf == 0);
 	assert(fabsf(found[0].cfo_hz - 18420.0f) < 600.0f);
 	const int pbch_fdd = found[0].pss_raw_pos + (int)(noradar_pss_to_pbch_cyc(found[0].layout, found[0].sf) / 15ULL);
-	int ok = noradar_decode_mib_16m(&g_lte_ws, g_iq, 16384, pbch_fdd, found[0].pci,
+	/* Deliberately inject +185 sample (+11.6 us) timing error to verify 16 MS/s 4-symbol CP aligner! */
+	int ok = noradar_decode_mib_16m(&g_lte_ws, g_iq, 16384, pbch_fdd + 185, found[0].pci,
 					found[0].cfo_hz, &found[0]);
-	printf("  FDD 4-port: ok=%d pci=%d nprb=%d ports=%d sfn=%d (exp 742) cfo=%.0fHz\n",
-	       ok, found[0].pci, found[0].nprb, found[0].ports, found[0].sfn, (double)found[0].cfo_hz);
+	printf("  FDD 4-port: ok=%d pci=%d nprb=%d ports=%d sfn=%d (exp 742) cfo=%.0fHz u0_err=%d\n",
+	       ok, found[0].pci, found[0].nprb, found[0].ports, found[0].sfn, (double)found[0].cfo_hz,
+	       found[0].pbch_u0_exact - pbch_fdd);
 	assert(ok == 1 && found[0].nprb == 100 && found[0].ports == 4 && found[0].sfn == 742);
+	assert(abs(found[0].pbch_u0_exact - pbch_fdd) <= 4);
 
 	/* Case B: TDD Normal CP, 2-port SFBC, 50 PRB, PCI=122, SFN=309, -12.1 kHz CFO */
 	const int sf0_tdd = 1000;

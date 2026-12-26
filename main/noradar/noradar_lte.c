@@ -324,6 +324,7 @@ void noradar_pss_search(noradar_lte_ws_t *ws, const float *x, int n, int shifts,
 		}
 	}
 	hit->best_nid2 = br;
+	ws->last_best_pss = best[br][bs];
 }
 
 static float block_sums(const noradar_lte_ws_t *ws, const float *x, int nid2,
@@ -836,9 +837,9 @@ static int pbch_try_mode(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 			const float nn = ha_r * ha_r + ha_i * ha_i + hb_r * hb_r + hb_i * hb_i + 1e-9f;
 			ws->soft[m++] = (ha_r * r0r + ha_i * r0i + hb_r * r1r + hb_i * r1i) / nn;
 			ws->soft[m++] = (ha_r * r0i - ha_i * r0r - hb_r * r1i + hb_i * r1r) / nn;
-			/* 3GPP TS 36.211 6.3.4.3 Alamouti/SFBC: s1 = (conj(hb)*r0 - ha*conj(r1)) / nn. */
-			ws->soft[m++] = (hb_r * r0r + hb_i * r0i - ha_r * r1r - ha_i * r1i) / nn;
-			ws->soft[m++] = (hb_r * r0i - hb_i * r0r + ha_r * r1i - ha_i * r1r) / nn;
+			/* 3GPP TS 36.211 Table 6.3.4.3-1 SFBC: d1 = (conj(ha)*r1 - hb*conj(r0)) / nn. */
+			ws->soft[m++] = (ha_r * r1r + ha_i * r1i - hb_r * r0r - hb_i * r0i) / nn;
+			ws->soft[m++] = (ha_r * r1i - ha_i * r1r + hb_r * r0i - hb_i * r0r) / nn;
 		}
 	}
 	if (m != 480) return 0;
@@ -891,23 +892,90 @@ static int pbch_try_mode(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 	return 0;
 }
 
+static float cp4_corr_16m(const uint32_t *words, int u0)
+{
+	static const int sym_off[4] = { 0, 1142, 2283, 3425 };
+	static const int cp_len[4] = { 83, 75, 75, 75 };
+	const int lag = 1067;
+	float sr = 0.0f, si = 0.0f, ex = 0.0f, ey = 0.0f;
+	for (int s = 0; s < 4; s++) {
+		const int base = u0 + sym_off[s];
+		const int cp = cp_len[s];
+		for (int i = 1; i <= cp; i++) {
+			const float xr = rx_i(words[base - i]);
+			const float xi = rx_q(words[base - i]);
+			const float yr = rx_i(words[base + lag - i]);
+			const float yi = rx_q(words[base + lag - i]);
+			sr += xr * yr + xi * yi;
+			si += xi * yr - xr * yi;
+			ex += xr * xr + xi * xi;
+			ey += yr * yr + yi * yi;
+		}
+	}
+	const float den = ex * ey;
+	return (den > 1e-3f) ? ((sr * sr + si * si) / den) : 0.0f;
+}
+
+static int refine_pbch_u0_16m(const uint32_t *words, int n, int nominal_u0, int radius, bool *locked)
+{
+	int lo = nominal_u0 - radius;
+	int hi = nominal_u0 + radius;
+	if (lo < 90) lo = 90;
+	if (hi > n - 4600) hi = n - 4600;
+	if (lo > hi) {
+		if (locked) *locked = false;
+		return nominal_u0;
+	}
+	int best = nominal_u0;
+	float best_c = 0.0f;
+	for (int u = lo; u <= hi; u += 2) {
+		const float c = cp4_corr_16m(words, u);
+		if (c > best_c) {
+			best_c = c;
+			best = u;
+		}
+	}
+	for (int u = best - 2; u <= best + 2; u++) {
+		if (u < lo || u > hi) continue;
+		const float c = cp4_corr_16m(words, u);
+		if (c > best_c) {
+			best_c = c;
+			best = u;
+		}
+	}
+	if (locked) *locked = (best_c > 0.18f);
+	return (best_c > 0.18f) ? best : nominal_u0;
+}
+
+static int try_pbch_at(noradar_lte_ws_t *ws, const uint32_t *words, int n, int u0_i,
+		       float cfo_init_hz, int pci, noradar_cell_t *cell)
+{
+	if (u0_i < 0 || u0_i + 4600 > n) return 0;
+	const float u0 = (float)u0_i;
+	if (pbch_try_mode(ws, words, n, u0, cfo_init_hz, pci, false, cell) ||
+	    pbch_try_mode(ws, words, n, u0, cfo_init_hz, pci, true, cell)) {
+		cell->pbch_u0_exact = u0_i;
+		return 1;
+	}
+	return 0;
+}
+
 int noradar_decode_mib_16m(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 			   int pbch_u0_raw, int pci, float cfo_init_hz,
 			   noradar_cell_t *cell)
 {
-	if (!ws || !words || !cell || pci < 0 || pci > 503 || pbch_u0_raw < 0) return 0;
-	if (pbch_u0_raw + 5700 > n) return 0;
-	/* Search small timing window +-24 samples (step 4) around nominal slot 1 sym 0 start. */
-	for (int dt = 0; dt <= 24; dt += 4) {
-		const int tries[2] = { dt, -dt };
-		const int n_try = (dt == 0) ? 1 : 2;
-		for (int t = 0; t < n_try; t++) {
-			const float u0 = (float)(pbch_u0_raw + tries[t]);
-			if (u0 < 0.0f || u0 + 5700.0f > (float)n) continue;
-			if (pbch_try_mode(ws, words, n, u0, cfo_init_hz, pci, false, cell)) {
-				return 1;
-			}
-			if (pbch_try_mode(ws, words, n, u0, cfo_init_hz, pci, true, cell)) {
+	if (!ws || !words || !cell || pci < 0 || pci > 503 || n < 6000) return 0;
+	bool cp_ok = false;
+	const int u0_cp = refine_pbch_u0_16m(words, n, pbch_u0_raw, 420, &cp_ok);
+	static const int fine_dt[11] = { 0, 3, -3, 6, -6, 9, -9, 12, -12, 16, -16 };
+	for (int i = 0; i < 11; i++) {
+		if (try_pbch_at(ws, words, n, u0_cp + fine_dt[i], cfo_init_hz, pci, cell)) {
+			return 1;
+		}
+	}
+	if (!cp_ok) {
+		for (int dt = -240; dt <= 240; dt += 16) {
+			if (try_pbch_at(ws, words, n, pbch_u0_raw + dt, cfo_init_hz, pci, cell)) {
 				return 1;
 			}
 		}
@@ -951,17 +1019,20 @@ static void add_ofdm_sym(float *re_buf, float *im_buf, int n, float u0_raw,
 	const int len = (int)lrintf(fs_hz / 15000.0f);
 	const int i0 = (int)floorf(u0_raw);
 	if (i0 < 0 || i0 + len > n) return;
+	const int cp_len = (i0 >= 83) ? 80 : 0;
+	const int start = i0 - cp_len;
+	const int total = cp_len + len;
 	for (int k = 0; k < n_tones; k++) {
 		const float f = (float)sc_idx[k] * 15000.0f;
 		const float step = NR_TWO_PI * f / fs_hz;
-		const float a0 = step * ((float)i0 - u0_raw);
+		const float a0 = step * ((float)start - u0_raw);
 		float pr = cosf(a0), pi = sinf(a0);
 		const float cw = cosf(step), sw = sinf(step);
 		const float xr = tones_r[k] * amp;
 		const float xi = tones_i[k] * amp;
-		for (int m = 0; m < len; m++) {
-			re_buf[i0 + m] += xr * pr - xi * pi;
-			im_buf[i0 + m] += xr * pi + xi * pr;
+		for (int m = 0; m < total; m++) {
+			re_buf[start + m] += xr * pr - xi * pi;
+			im_buf[start + m] += xr * pi + xi * pr;
 			const float npr = pr * cw - pi * sw;
 			pi = pr * sw + pi * cw;
 			pr = npr;
@@ -1092,12 +1163,12 @@ void noradar_synth_lte_pss_sss_mib(uint32_t *words, int n, int sf0_u0_raw, int p
 			const bool pair02 = (ports == 4) && (((p / 2) & 1) == 0);
 			const float ga = (ports == 4) ? (pair02 ? 1.0f : 0.7f) : 1.0f;
 			const float gb = (ports == 4) ? (pair02 ? 0.85f : 0.6f) : 0.7f;
-			/* SFBC precoding: ant a sends [s0, -s1*], ant b sends [s1, s0*]. */
-			tr[nt] = ga * s0r + gb * s1r;
+			/* 3GPP TS 36.211 Table 6.3.4.3-1: port a sends [s0, s1], port b sends [-s1*, s0*]. */
+			tr[nt] = ga * s0r - gb * s1r;
 			ti[nt] = ga * s0i + gb * s1i;
 			sc72[nt++] = (ka < 36) ? (ka - 36) : (ka - 35);
-			tr[nt] = ga * (-s1r) + gb * s0r;
-			ti[nt] = ga * (s1i) + gb * (-s0i);
+			tr[nt] = ga * s1r + gb * s0r;
+			ti[nt] = ga * s1i - gb * s0i;
 			sc72[nt++] = (kb < 36) ? (kb - 36) : (kb - 35);
 		}
 		add_ofdm_sym(s_re, s_im, n, pbch_u0 + (float)l * sym_16m,

@@ -133,20 +133,74 @@ static void align_delay_and_phase(float *h_m, const float *h_ref, int n_crs)
 	}
 }
 
+static float cp_corr_40m(const uint32_t *words, int n, int u0, bool use_s4)
+{
+	const int lag = (int)NORADAR_SYM_U_40M; /* 2667 */
+	float sr = 0.0f, si = 0.0f, ex = 0.0f, ey = 0.0f;
+	const int sym_cnt = use_s4 ? 2 : 1;
+	for (int s = 0; s < sym_cnt; s++) {
+		const int base = (s == 0) ? u0 : (u0 + 11417);
+		const int cp = (s == 0) ? 208 : 188;
+		if (base < cp || base + lag > n) continue;
+		for (int i = 1; i <= cp; i++) {
+			const float xr = rx_i(words[base - i]);
+			const float xi = rx_q(words[base - i]);
+			const float yr = rx_i(words[base + lag - i]);
+			const float yi = rx_q(words[base + lag - i]);
+			sr += xr * yr + xi * yi;
+			si += xi * yr - xr * yi;
+			ex += xr * xr + xi * xi;
+			ey += yr * yr + yi * yi;
+		}
+	}
+	const float den = ex * ey;
+	return (den > 1e-3f) ? ((sr * sr + si * si) / den) : 0.0f;
+}
+
+int noradar_refine_cp_40m(const uint32_t *words, int n, int nominal_u0, int radius)
+{
+	if (!words || n < 3000) return nominal_u0;
+	const bool use_s4 = (n >= 15300);
+	const int hi_lim = use_s4 ? (n - 11417 - 2700) : (n - 2700);
+	int lo = nominal_u0 - radius;
+	int hi = nominal_u0 + radius;
+	if (lo < 212) lo = 212;
+	if (hi > hi_lim) hi = hi_lim;
+	if (lo > hi) return nominal_u0;
+	int best = nominal_u0;
+	float best_c = 0.0f;
+	for (int u = lo; u <= hi; u += 2) {
+		const float c = cp_corr_40m(words, n, u, use_s4);
+		if (c > best_c) {
+			best_c = c;
+			best = u;
+		}
+	}
+	for (int u = best - 2; u <= best + 2; u++) {
+		if (u < lo || u > hi) continue;
+		const float c = cp_corr_40m(words, n, u, use_s4);
+		if (c > best_c) {
+			best_c = c;
+			best = u;
+		}
+	}
+	return (best_c > 0.12f) ? best : nominal_u0;
+}
+
 static void extract_mimo_4port(const noradar_pulse_t *pulses, const noradar_mimo_aux_t *mimo_aux,
 			       uint16_t n_mimo, int pci, int nprb, int ports, float cfo_hz,
-			       noradar_pbr_ws_t *ws, float mimo_db[4])
+			       float u0_s0, noradar_pbr_ws_t *ws, float mimo_db[4])
 {
 	float psum[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 	const int n_crs = 2 * nprb;
-	const float sym1_in_s1 = (float)NORADAR_LEAD_40M + 2854.167f - (float)NORADAR_S1_OFF;
+	const float sym1_in_s1 = u0_s0 + 2854.167f - (float)NORADAR_S1_OFF;
 	for (uint16_t m = 0U; m < n_mimo; m++) {
 		const int ns = (m & 1U) ? 10 : 0;
 		const float jit = (float)pulses[m].timing_err_cyc * (40.0f / 240.0f);
 		for (int p = 0; p < 2; p++) {
 			gen_crs_port(ns, 0, p, pci, nprb, ws->gold, ws->ref_p0, ws->kpos_p0);
 			extract_crs_slice(pulses[m].s0, (int)NORADAR_S0_LEN,
-					  (float)NORADAR_LEAD_40M - jit, cfo_hz, nprb,
+					  u0_s0 - jit, cfo_hz, nprb,
 					  ws->ref_p0, ws->kpos_p0, ws->h_buf);
 			float e = 0.0f;
 			for (int i = 0; i < n_crs; i++) {
@@ -345,7 +399,9 @@ bool noradar_process_cpi(const noradar_pulse_t *pulses, uint16_t n_pulses,
 	res->doppler_res_hz = prf_hz / (float)M;
 
 	const int n_crs = 2 * nprb;
-	const float sym4_in_s4 = (float)NORADAR_LEAD_40M + 11416.667f - (float)NORADAR_S4_OFF;
+	const float u0_s0 = (float)noradar_refine_cp_40m(pulses[0].s0, (int)NORADAR_S0_LEN,
+							 (int)NORADAR_LEAD_40M, 140);
+	const float sym4_in_s4 = u0_s0 + 11416.667f - (float)NORADAR_S4_OFF;
 
 	/* Stage 1: Extract wideband CRS channel vectors (l=0 and l=4) for Ports 0 & 1. */
 	for (uint16_t m = 0U; m < M; m++) {
@@ -353,7 +409,7 @@ bool noradar_process_cpi(const noradar_pulse_t *pulses, uint16_t n_pulses,
 		const float jit = (float)pulses[m].timing_err_cyc * (40.0f / 240.0f);
 		gen_crs_port(ns, 0, 0, pci, nprb, ws->gold, ws->ref_p0, ws->kpos_p0);
 		extract_crs_slice(pulses[m].s0, (int)NORADAR_S0_LEN,
-				  (float)NORADAR_LEAD_40M - jit, cfo_hz, nprb,
+				  u0_s0 - jit, cfo_hz, nprb,
 				  ws->ref_p0, ws->kpos_p0, ws->h0[m]);
 		gen_crs_port(ns, 4, 0, pci, nprb, ws->gold, ws->ref_p0, ws->kpos_p0);
 		extract_crs_slice(pulses[m].s4, (int)NORADAR_S4_LEN,
@@ -376,14 +432,14 @@ bool noradar_process_cpi(const noradar_pulse_t *pulses, uint16_t n_pulses,
 		if (res->ports >= 2U) {
 			gen_crs_port(ns, 0, 1, pci, nprb, ws->gold, ws->ref_p1, ws->kpos_p1);
 			extract_crs_slice(pulses[m].s0, (int)NORADAR_S0_LEN,
-					  (float)NORADAR_LEAD_40M - jit, cfo_hz, nprb,
+					  u0_s0 - jit, cfo_hz, nprb,
 					  ws->ref_p1, ws->kpos_p1, ws->h1[m]);
 		}
 	}
 
 	/* Stage 2: Extract 4-port MIMO spatial power distribution on first NORADAR_MIMO_PULSES. */
 	extract_mimo_4port(pulses, mimo_aux, (n_mimo < M) ? n_mimo : M,
-			   pci, nprb, (int)res->ports, cfo_hz, ws, res->mimo_db);
+			   pci, nprb, (int)res->ports, cfo_hz, u0_s0, ws, res->mimo_db);
 
 	/* Stage 3: Pulse 0 direct-path reference d0 + fractional delay & phase cancellation. */
 	memcpy(ws->h_ref, ws->h0[0], (size_t)(2 * n_crs) * sizeof(float));
