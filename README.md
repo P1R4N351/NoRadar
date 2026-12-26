@@ -4,7 +4,7 @@
 
 Zero external SDR hardware. Zero dynamic heap in DSP loops. Strictly receive-only (`no_tx.cmake` verified post-link).
 
-## Capabilities (`v1.0.0`)
+## Capabilities (`v1.1.0`)
 
 1. **Universal FDD + TDD 4G LTE Cell Search & 1/2/4-Port PBCH/MIB (`main/noradar/noradar_lte.c`)**
    - `16 MS/s` -> CIC2 `/16` (`1.000 MS/s`) FFT PSS search (Zadoff-Chu roots `{25, 29, 34}`), arbitrary `mix_hz` offset tuning, 4-block phase-discriminator CFO refinement (`~15 Hz`).
@@ -14,7 +14,7 @@ Zero external SDR hardware. Zero dynamic heap in DSP loops. Strictly receive-onl
    - `M = 128` coherent pulses (`640 ms` CPI @ `PRF = 200 Hz`, `T_PRI = 5.0 ms`; graceful fallback to `64`/`32`).
    - `256`-pt Tukey-tapered IFFT across `200` CRS pilots (`90 kHz` spacing) -> **`13.01 m/tap`** bistatic excess range (`0 .. 611.6 m` PDP, `0 .. 403 m` RD map).
    - Direct-path self-referencing + cross-pilot fractional delay slope cancellation removes arbitrary `±180°` per-pulse LO phase jumps, achieving **`21.1 dB` coherent integration gain** across 128 pulses (theoretical ideal: `21.07 dB`).
-   - MTI linear-trend clutter canceller + `M`-pt Hann Doppler FFT (`1.5625 Hz/bin`) + 2D CA-CFAR moving-target detector (`±100 Hz` full span, `±50.6 km/h` at `2.13 GHz`).
+   - Two-phase parity-deinterleaved MTI clutter canceller (independent DC + linear trend removal on even `sf0`/`ns=0` and odd `sf5`/`ns=10` pulses to suppress both `0 Hz` clutter and the `±PRF/2` subframe alternation line) + `M`-pt Hann Doppler FFT (`1.5625 Hz/bin`) + 2D CA-CFAR moving-target detector (`±100 Hz` full span, `±50.6 km/h` at `2.13 GHz`).
    - 4-port MIMO CRS spatial power decomposition (`Ports 0..3`).
 
 ## Host Verification (`-Wall -Wextra -Werror -Wconversion`)

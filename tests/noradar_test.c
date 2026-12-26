@@ -149,6 +149,38 @@ static void test_bistatic_radar_random_lo_phase(void)
 	printf("[PASS] Coherent bistatic Range-Doppler radar under +-180 deg random LO phase\n");
 }
 
+static void test_subframe_alternation_mti(void)
+{
+	uint32_t seed = 0x51A2B3C4U;
+	const float paths_even_m[2] = { 0.0f, 52.0f };
+	const float paths_even_a[2] = { 1.0f, 0.30f };
+	const float paths_odd_m[3] = { 0.0f, 52.0f, 39.0f };
+	const float paths_odd_a[3] = { 1.0f, 0.30f, 0.32f }; /* -10 dB sf0/sf5 alternation @ 39 m */
+	noradar_synth_radar_cpi(g_pulses, 128U, g_mimo, 8U, 317, 100, 4, 200.0f,
+				paths_even_m, paths_even_a, 2, 104.0f, 18.75f, 0.04f, 1.5f, true, &seed);
+	static noradar_pulse_t odd_buf[NORADAR_RD_MAX_PULSES];
+	noradar_synth_radar_cpi(odd_buf, 128U, NULL, 0U, 317, 100, 4, 200.0f,
+				paths_odd_m, paths_odd_a, 3, 104.0f, 18.75f, 0.04f, 1.5f, true, &seed);
+	for (uint16_t m = 1U; m < 128U; m = (uint16_t)(m + 2U)) {
+		g_pulses[m] = odd_buf[m];
+	}
+	noradar_result_t res;
+	assert(noradar_process_cpi(g_pulses, 128U, g_mimo, 8U, 317, 100, 4, 200.0f,
+				   0.0f, &g_pbr_ws, &res));
+	printf("  2-phase MTI (sf0/sf5 -10dB @ 39m): coh=%.1fdB supp=%.1fdB | peak0: R=%.1fm fD=%+.2fHz SNR=%.1fdB\n",
+	       (double)res.coherence_db, (double)res.clutter_supp_db,
+	       (double)res.peaks[0].range_m, (double)res.peaks[0].doppler_hz, (double)res.peaks[0].snr_db);
+	assert(res.clutter_supp_db > 24.0f);
+	assert(res.n_peaks >= 1U);
+	assert(fabsf(res.peaks[0].range_m - 104.0f) <= 13.5f);
+	assert(fabsf(res.peaks[0].doppler_hz - 18.75f) <= 2.0f);
+	assert(res.peaks[0].snr_db > 20.0f);
+	for (uint8_t k = 0U; k < res.n_peaks; k++) {
+		assert(fabsf(res.peaks[k].doppler_hz) < 95.0f);
+	}
+	printf("[PASS] Two-phase subframe-deinterleaved MTI rejects +-PRF/2 line\n");
+}
+
 static void test_fault_injections(void)
 {
 	noradar_cell_t cells[2];
@@ -185,10 +217,11 @@ static void test_fault_injections(void)
 
 int main(void)
 {
-	printf("=== NoRadar v1.0.0 (Passive Cellular Bistatic Radar + MIMO + FDD/TDD LTE) Host Suite ===\n");
+	printf("=== NoRadar v1.1.0 (Passive Cellular Bistatic Radar + 2-Phase MTI + MIMO + FDD/TDD LTE) Host Suite ===\n");
 	test_fdd_tdd_4port_mib();
 	test_multipath_tomography();
 	test_bistatic_radar_random_lo_phase();
+	test_subframe_alternation_mti();
 	test_fault_injections();
 	printf("ALL NORADAR TESTS PASSED\n");
 	return 0;
