@@ -231,6 +231,97 @@ static void extract_mimo_4port(const noradar_pulse_t *pulses, const noradar_mimo
 	}
 }
 
+static float crs_adj_coherence(const float *h, int i0, int i1, float *avg_pwr_out)
+{
+	if (i1 - i0 < 2) {
+		if (avg_pwr_out) *avg_pwr_out = 0.0f;
+		return 0.0f;
+	}
+	float cr = 0.0f, ci = 0.0f, psum = 0.0f;
+	for (int i = i0; i < i1; i++) {
+		const float p = h[2 * i] * h[2 * i] + h[2 * i + 1] * h[2 * i + 1];
+		psum += p;
+		if (i + 1 < i1) {
+			cr += h[2 * (i + 1)] * h[2 * i] + h[2 * (i + 1) + 1] * h[2 * i + 1];
+			ci += h[2 * (i + 1) + 1] * h[2 * i] - h[2 * (i + 1)] * h[2 * i + 1];
+		}
+	}
+	if (avg_pwr_out) *avg_pwr_out = psum / (float)(i1 - i0);
+	if (psum < 1e-12f) return 0.0f;
+	return sqrtf(cr * cr + ci * ci) / psum;
+}
+
+void noradar_autodetect_crs_bw_ports(const uint32_t *s0, int s0_len,
+				     const uint32_t *s1, int s1_len,
+				     float u0_s0, float u0_s1, int pci,
+				     float cfo_hz, noradar_pbr_ws_t *ws,
+				     int *nprb_out, int *ports_out)
+{
+	int best_nprb = 25;
+	int best_ports = 1;
+	if (!s0 || !ws || pci < 0 || pci > 503 || s0_len < (int)NORADAR_SYM_U_40M) {
+		if (nprb_out) *nprb_out = best_nprb;
+		if (ports_out) *ports_out = best_ports;
+		return;
+	}
+	/* Probe 100-PRB Port-0 CRS across the full 18 MHz passband, then evaluate ring coherence. */
+	gen_crs_port(0, 0, 0, pci, 100, ws->gold, ws->ref_p0, ws->kpos_p0);
+	extract_crs_slice(s0, s0_len, u0_s0, cfo_hz, 100, ws->ref_p0, ws->kpos_p0, ws->h_buf);
+	float p_in = 0.0f;
+	(void)crs_adj_coherence(ws->h_buf, 75, 125, &p_in);
+	static const int tiers[3] = { 50, 75, 100 };
+	for (int t = 0; t < 3; t++) {
+		const int prb = tiers[t];
+		const int prev = (t == 0) ? 25 : tiers[t - 1];
+		const int i_lo = 100 - prb;
+		const int i_prev_lo = 100 - prev;
+		const int i_prev_hi = 100 + prev;
+		const int i_hi = 100 + prb;
+		float p_lo = 0.0f, p_hi = 0.0f;
+		const float c_lo = crs_adj_coherence(ws->h_buf, i_lo, i_prev_lo, &p_lo);
+		const float c_hi = crs_adj_coherence(ws->h_buf, i_prev_hi, i_hi, &p_hi);
+		const float p_ring = 0.5f * (p_lo + p_hi);
+		const float c_ring = 0.5f * (c_lo + c_hi);
+		const float min_c = (prb == 50) ? 0.20f : 0.22f;
+		const bool p_ok = (prb == 50) || (p_in > 1e-12f && p_ring >= 0.10f * p_in);
+		if (c_ring > min_c && p_ok) {
+			best_nprb = prb;
+		} else {
+			break;
+		}
+	}
+
+	const int n_crs = 2 * best_nprb;
+	gen_crs_port(0, 0, 0, pci, best_nprb, ws->gold, ws->ref_p0, ws->kpos_p0);
+	extract_crs_slice(s0, s0_len, u0_s0, cfo_hz, best_nprb, ws->ref_p0, ws->kpos_p0, ws->h_buf);
+	float p0 = 0.0f;
+	(void)crs_adj_coherence(ws->h_buf, 0, n_crs, &p0);
+	const float p_thr = 0.05f * p0; /* -13 dB relative to Port 0 */
+
+	gen_crs_port(0, 0, 1, pci, best_nprb, ws->gold, ws->ref_p1, ws->kpos_p1);
+	extract_crs_slice(s0, s0_len, u0_s0, cfo_hz, best_nprb, ws->ref_p1, ws->kpos_p1, ws->h_buf);
+	float p1 = 0.0f;
+	const float c1 = crs_adj_coherence(ws->h_buf, 0, n_crs, &p1);
+	if (p0 > 1e-12f && p1 > p_thr && c1 > 0.20f) {
+		best_ports = 2;
+	}
+	if (s1 && s1_len >= (int)NORADAR_SYM_U_40M && p0 > 1e-12f) {
+		for (int p = 2; p < 4; p++) {
+			gen_crs_port(0, 1, p, pci, best_nprb, ws->gold, ws->ref_p1, ws->kpos_p1);
+			extract_crs_slice(s1, s1_len, u0_s1, cfo_hz, best_nprb,
+					  ws->ref_p1, ws->kpos_p1, ws->h_buf);
+			float pp = 0.0f;
+			const float cp = crs_adj_coherence(ws->h_buf, 0, n_crs, &pp);
+			if (pp > p_thr && cp > 0.20f) {
+				best_ports = 4;
+				break;
+			}
+		}
+	}
+	if (nprb_out) *nprb_out = best_nprb;
+	if (ports_out) *ports_out = best_ports;
+}
+
 static uint8_t q_u8(float val, float lo, float hi)
 {
 	const float t = (val - lo) / (hi - lo);

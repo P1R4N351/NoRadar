@@ -51,14 +51,26 @@ static void test_fdd_tdd_4port_mib(void)
 	assert(found[0].pci == 317 && found[0].layout == NORADAR_FDD_NORMAL && found[0].sf == 0);
 	assert(fabsf(found[0].cfo_hz - 18420.0f) < 600.0f);
 	const int pbch_fdd = found[0].pss_raw_pos + (int)(noradar_pss_to_pbch_cyc(found[0].layout, found[0].sf) / 15ULL);
-	/* Deliberately inject +185 sample (+11.6 us) timing error to verify 16 MS/s 4-symbol CP aligner! */
+	/* Inject +185 sample (+11.6 us) timing error AND +850 Hz initial CFO error! */
 	int ok = noradar_decode_mib_16m(&g_lte_ws, g_iq, 16384, pbch_fdd + 185, found[0].pci,
-					found[0].cfo_hz, &found[0]);
-	printf("  FDD 4-port: ok=%d pci=%d nprb=%d ports=%d sfn=%d (exp 742) cfo=%.0fHz u0_err=%d\n",
+					found[0].cfo_hz + 850.0f, &found[0]);
+	printf("  FDD 4-port: ok=%d pci=%d nprb=%d ports=%d sfn=%d (exp 742) cfo=%.0fHz (err %.0fHz) u0_err=%d\n",
 	       ok, found[0].pci, found[0].nprb, found[0].ports, found[0].sfn, (double)found[0].cfo_hz,
-	       found[0].pbch_u0_exact - pbch_fdd);
+	       (double)(found[0].cfo_hz - 18420.0f), found[0].pbch_u0_exact - pbch_fdd);
 	assert(ok == 1 && found[0].nprb == 100 && found[0].ports == 4 && found[0].sfn == 742);
 	assert(abs(found[0].pbch_u0_exact - pbch_fdd) <= 4);
+
+	/* Off-center mix_hz verification (+500 kHz and -300 kHz) for drift-free noradar_mix_decim. */
+	noradar_synth_lte_pss_sss_mib(g_iq, 16384, sf0_fdd, 215, NORADAR_FDD_NORMAL,
+				      0, 50, 2, 128, 514200.0f, 38.0f, 12.0f, &seed);
+	nf = noradar_identify_16m(&g_lte_ws, g_iq, 16384, 500000.0f, 11, found, 4);
+	assert(nf >= 1 && found[0].pci == 215 && fabsf(found[0].cfo_hz - 514200.0f) < 1200.0f);
+	const int pbch_p5 = found[0].pss_raw_pos + (int)(noradar_pss_to_pbch_cyc(found[0].layout, found[0].sf) / 15ULL);
+	noradar_synth_lte_pss_sss_mib(g_iq, 16384, sf0_fdd, 84, NORADAR_FDD_NORMAL,
+				      5, 50, 2, 511, -287600.0f, 38.0f, 12.0f, &seed);
+	nf = noradar_identify_16m(&g_lte_ws, g_iq, 16384, -300000.0f, 11, found, 4);
+	assert(nf >= 1 && found[0].pci == 84 && found[0].sf == 5 && fabsf(found[0].cfo_hz + 287600.0f) < 1200.0f);
+	printf("  mix_hz check: +500kHz->PCI=215 (pbch=%d), -300kHz->PCI=84 sf=5 OK\n", pbch_p5);
 
 	/* Case B: TDD Normal CP, 2-port SFBC, 50 PRB, PCI=122, SFN=309, -12.1 kHz CFO */
 	const int sf0_tdd = 1000;
@@ -70,10 +82,12 @@ static void test_fdd_tdd_4port_mib(void)
 	/* TDD PBCH sits 19744 Ts (-10283.3 samples @ 16M) before PSS inside same frame. */
 	const int pbch_tdd = (8000 + found[0].pss_raw_pos) - 10283;
 	ok = noradar_decode_mib_16m(&g_lte_ws, g_iq, 24000, pbch_tdd, found[0].pci,
-				    found[0].cfo_hz, &found[0]);
-	printf("  TDD 2-port: ok=%d pci=%d nprb=%d ports=%d sfn=%d (exp 309) cfo=%.0fHz\n",
-	       ok, found[0].pci, found[0].nprb, found[0].ports, found[0].sfn, (double)found[0].cfo_hz);
+				    found[0].cfo_hz + 850.0f, &found[0]);
+	printf("  TDD 2-port: ok=%d pci=%d nprb=%d ports=%d sfn=%d (exp 309) cfo=%.0fHz (err %.0fHz)\n",
+	       ok, found[0].pci, found[0].nprb, found[0].ports, found[0].sfn, (double)found[0].cfo_hz,
+	       (double)(found[0].cfo_hz + 12100.0f));
 	assert(ok == 1 && found[0].nprb == 50 && found[0].ports == 2 && found[0].sfn == 309);
+	assert(fabsf(found[0].cfo_hz + 12100.0f) < 120.0f);
 	printf("[PASS] Universal FDD+TDD 1/2/4-port LTE cell search & MIB E2E\n");
 }
 
@@ -85,6 +99,14 @@ static void test_multipath_tomography(void)
 	noradar_synth_radar_cpi(g_pulses, 32U, g_mimo, 4U, 317, 100, 4, 200.0f,
 				paths_m, paths_a, 3, 0.0f, 0.0f, 0.0f, 3.0f, false, &seed);
 	noradar_result_t res;
+	int det_prb = 0, det_ports = 0;
+	noradar_autodetect_crs_bw_ports(g_pulses[0].s0, (int)NORADAR_S0_LEN,
+					g_mimo[0].s1, (int)NORADAR_S1_LEN,
+					(float)NORADAR_LEAD_40M,
+					(float)NORADAR_LEAD_40M + 2854.167f - (float)NORADAR_S1_OFF,
+					317, 0.0f, &g_pbr_ws, &det_prb, &det_ports);
+	printf("  CRS autodetect: nprb=%d (exp 100) ports=%d (exp 4)\n", det_prb, det_ports);
+	assert(det_prb == 100 && det_ports == 4);
 	assert(noradar_process_cpi(g_pulses, 32U, g_mimo, 4U, 317, 100, 4, 200.0f,
 				   0.0f, &g_pbr_ws, &res));
 	/* Verify 0 m (tap 0), 65 m (tap 5), and 234 m (tap 18) peaks! */

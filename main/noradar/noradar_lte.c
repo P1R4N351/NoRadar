@@ -186,6 +186,8 @@ int noradar_mix_decim(const uint32_t *words, int n, int d, int phase, float mix_
 	const float w = -NR_TWO_PI * mix_hz / (d == 40 ? NORADAR_FS_40M : NORADAR_FS_16M);
 	const float c_step = do_mix ? cosf(w) : 1.0f;
 	const float s_step = do_mix ? sinf(w) : 0.0f;
+	(void)c_step;
+	(void)s_step;
 	float pr = 1.0f, pi = 0.0f;
 	int count = 0;
 	if (!do_mix) {
@@ -201,32 +203,32 @@ int noradar_mix_decim(const uint32_t *words, int n, int d, int phase, float mix_
 		}
 		return count;
 	}
-	/* Advance oscillator to base=phase. */
-	if (phase > 0) {
-		const float ap = w * (float)phase;
-		pr = cosf(ap);
-		pi = sinf(ap);
+	/* Precompute combined CIC2 + LO-mixer FIR taps (6x faster, zero inner-loop phase drift). */
+	float cr[79], ci[79];
+	for (int t = 0; t < taps; t++) {
+		const float g = (float)(t < d ? t + 1 : taps - t) * scale;
+		const float a = w * (float)(t - d + 1);
+		cr[t] = g * cosf(a);
+		ci[t] = g * sinf(a);
 	}
+	const float a0 = w * (float)(phase + d - 1);
+	pr = cosf(a0);
+	pi = sinf(a0);
+	const float sr = cosf(w * (float)d);
+	const float si_step = sinf(w * (float)d);
 	for (int base = phase; count < max_out && base + taps <= n; base += d, count++) {
-		float ai = 0.0f, aq = 0.0f;
-		float tr = pr, ti = pi;
+		float re = 0.0f, im = 0.0f;
 		for (int t = 0; t < taps; t++) {
-			const float wt = (float)(t < d ? t + 1 : taps - t);
 			const float ii = rx_i(words[base + t]) - mi;
 			const float qq = rx_q(words[base + t]) - mq;
-			ai += wt * (ii * tr - qq * ti);
-			aq += wt * (ii * ti + qq * tr);
-			const float ntr = tr * c_step - ti * s_step;
-			ti = tr * s_step + ti * c_step;
-			tr = ntr;
+			re += ii * cr[t] - qq * ci[t];
+			im += ii * ci[t] + qq * cr[t];
 		}
-		out[2 * count] = ai * scale;
-		out[2 * count + 1] = aq * scale;
-		for (int s = 0; s < d; s++) {
-			const float npr = pr * c_step - pi * s_step;
-			pi = pr * s_step + pi * c_step;
-			pr = npr;
-		}
+		out[2 * count] = re * pr - im * pi;
+		out[2 * count + 1] = re * pi + im * pr;
+		const float npr = pr * sr - pi * si_step;
+		pi = pr * si_step + pi * sr;
+		pr = npr;
 	}
 	return count;
 }
@@ -243,10 +245,12 @@ void noradar_pss_search(noradar_lte_ws_t *ws, const float *x, int n, int shifts,
 	const int lags = n - NORADAR_PSS_LEN_1M + 1;
 	if (lags <= 0) return;
 
-	memset(ws->xc, 0, sizeof(ws->xc));
-	memcpy(ws->xc, x, (size_t)(2 * n) * sizeof(float));
-	noradar_fft_radix2(ws->xc, NR_NFFT, -1);
-	for (int k = 0; k < NR_NFFT; k++) ws->xc[2 * k + 1] = -ws->xc[2 * k + 1];
+	float *xc = ws->fast_xc ? ws->fast_xc : ws->xc;
+	float *work = ws->fast_work ? ws->fast_work : ws->work;
+	memset(xc, 0, (size_t)(2 * NR_NFFT) * sizeof(float));
+	memcpy(xc, x, (size_t)(2 * n) * sizeof(float));
+	noradar_fft_radix2(xc, NR_NFFT, -1);
+	for (int k = 0; k < NR_NFFT; k++) xc[2 * k + 1] = -xc[2 * k + 1];
 
 	float energy = 0.0f, quiet = 1e-9f;
 	for (int k = 0; k < 2 * n; k++) quiet += 1e-5f * x[k] * x[k];
@@ -273,17 +277,17 @@ void noradar_pss_search(noradar_lte_ws_t *ws, const float *x, int n, int shifts,
 			const int shift = s * 5;
 			for (int k = 0; k < NR_NFFT; k++) {
 				const float *q = p + 2 * ((k - shift) & (NR_NFFT - 1));
-				const float xr = ws->xc[2 * k];
-				const float xi = ws->xc[2 * k + 1];
-				ws->work[2 * k] = xr * q[0] - xi * q[1];
-				ws->work[2 * k + 1] = xr * q[1] + xi * q[0];
+				const float xr = xc[2 * k];
+				const float xi = xc[2 * k + 1];
+				work[2 * k] = xr * q[0] - xi * q[1];
+				work[2 * k + 1] = xr * q[1] + xi * q[0];
 			}
-			noradar_fft_radix2(ws->work, NR_NFFT, -1);
+			noradar_fft_radix2(work, NR_NFFT, -1);
 			float b = 0.0f;
 			int bl = 0;
 			for (int l = 0; l < lags; l++) {
-				const float wr = ws->work[2 * l];
-				const float wi = ws->work[2 * l + 1];
+				const float wr = work[2 * l];
+				const float wi = work[2 * l + 1];
 				const float v = (wr * wr + wi * wi) * ws->inv_e[l];
 				if (v > ws->lagmax[l]) ws->lagmax[l] = v;
 				if (v > b) {
@@ -761,6 +765,65 @@ static void tb_viterbi_40(noradar_lte_ws_t *ws, const float llr[120], uint8_t ou
 	}
 }
 
+static void est_crs_12(const float yr[72], const float yi[72], int lp, int port, int pci,
+		       float hr[12], float hi[12], int kp[12])
+{
+	float rr[12], ri[12];
+	pbch_crs_6prb(lp, port, pci, rr, ri, kp);
+	for (int i = 0; i < 12; i++) {
+		hr[i] = yr[kp[i]] * rr[i] + yi[kp[i]] * ri[i];
+		hi[i] = yi[kp[i]] * rr[i] - yr[kp[i]] * ri[i];
+	}
+}
+
+static bool refine_pbch_cfo_l4(const uint32_t *words, int n, float u0_raw, float sym_step_16m,
+			       float mi, float mq, int pci, float *cfo_hz,
+			       float yr[5][72], float yi[5][72],
+			       float h0r[72], float h0i[72], float h1r[72], float h1i[72],
+			       float h0r4[72], float h0i4[72])
+{
+	const bool has_l4 = (u0_raw + 4.0f * sym_step_16m + 1067.0f <= (float)n);
+	const int n_sym = has_l4 ? 5 : 4;
+	for (int l = 0; l < n_sym; l++) {
+		dft_pbch_tones(words, n, u0_raw + (float)l * sym_step_16m, u0_raw, *cfo_hz,
+			       mi, mq, yr[l], yi[l]);
+	}
+	float hr0[12], hi0[12], hr4[12], hi4[12];
+	int kp0[12], kp4[12];
+	est_crs_12(yr[0], yi[0], 0, 0, pci, hr0, hi0, kp0);
+	bool l4_coh = false;
+	if (has_l4) {
+		est_crs_12(yr[4], yi[4], 4, 0, pci, hr4, hi4, kp4);
+		float cr = 0.0f, ci = 0.0f, e0 = 0.0f, e4 = 0.0f;
+		for (int i = 0; i < 12; i++) {
+			cr += hr4[i] * hr0[i] + hi4[i] * hi0[i];
+			ci += hi4[i] * hr0[i] - hr4[i] * hi0[i];
+			e0 += hr0[i] * hr0[i] + hi0[i] * hi0[i];
+			e4 += hr4[i] * hr4[i] + hi4[i] * hi4[i];
+		}
+		const float pnorm = sqrtf(e0 * e4);
+		const float mag = sqrtf(cr * cr + ci * ci);
+		if (pnorm > 1e-6f && (mag / pnorm) > 0.25f) {
+			l4_coh = true;
+			const float df_hz = atan2f(ci, cr) / (NR_TWO_PI * 4.0f * (2192.0f / 30720000.0f));
+			if (fabsf(df_hz) > 15.0f && fabsf(df_hz) < 1650.0f) {
+				*cfo_hz += df_hz;
+				for (int l = 0; l < 5; l++) {
+					dft_pbch_tones(words, n, u0_raw + (float)l * sym_step_16m, u0_raw,
+						       *cfo_hz, mi, mq, yr[l], yi[l]);
+				}
+				est_crs_12(yr[0], yi[0], 0, 0, pci, hr0, hi0, kp0);
+				est_crs_12(yr[4], yi[4], 4, 0, pci, hr4, hi4, kp4);
+			}
+		}
+	}
+	interp_crs_72(hr0, hi0, kp0, h0r, h0i);
+	if (l4_coh) interp_crs_72(hr4, hi4, kp4, h0r4, h0i4);
+	est_crs_12(yr[0], yi[0], 0, 1, pci, hr0, hi0, kp0);
+	interp_crs_72(hr0, hi0, kp0, h1r, h1i);
+	return l4_coh;
+}
+
 static int pbch_try_mode(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 			 float u0_raw, float cfo_hz, int pci, bool fstd,
 			 noradar_cell_t *cell)
@@ -776,43 +839,20 @@ static int pbch_try_mode(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 
 	float (*yr)[72] = ws->pbch_yr;
 	float (*yi)[72] = ws->pbch_yi;
-	for (int l = 0; l < 4; l++) {
-		dft_pbch_tones(words, n, u0_raw + (float)l * sym_step_16m, u0_raw, cfo_hz,
-			       mi, mq, yr[l], yi[l]);
-	}
-	float rr[12], ri[12], hr[12], hi[12];
-	int kp[12];
 	float *h0r = ws->pbch_h[0], *h0i = ws->pbch_h[1];
 	float *h1r = ws->pbch_h[2], *h1i = ws->pbch_h[3];
 	float *h2r = ws->pbch_h[4], *h2i = ws->pbch_h[5];
 	float *h3r = ws->pbch_h[6], *h3i = ws->pbch_h[7];
-
-	pbch_crs_6prb(0, 0, pci, rr, ri, kp);
-	for (int i = 0; i < 12; i++) {
-		hr[i] = yr[0][kp[i]] * rr[i] + yi[0][kp[i]] * ri[i];
-		hi[i] = yi[0][kp[i]] * rr[i] - yr[0][kp[i]] * ri[i];
-	}
-	interp_crs_72(hr, hi, kp, h0r, h0i);
-
-	pbch_crs_6prb(0, 1, pci, rr, ri, kp);
-	for (int i = 0; i < 12; i++) {
-		hr[i] = yr[0][kp[i]] * rr[i] + yi[0][kp[i]] * ri[i];
-		hi[i] = yi[0][kp[i]] * rr[i] - yr[0][kp[i]] * ri[i];
-	}
-	interp_crs_72(hr, hi, kp, h1r, h1i);
+	const bool l4_coh = refine_pbch_cfo_l4(words, n, u0_raw, sym_step_16m, mi, mq,
+					       pci, &cfo_hz, yr, yi, h0r, h0i, h1r, h1i, h2r, h2i);
+	const bool blend_l4 = l4_coh && !fstd;
 
 	if (fstd) {
-		pbch_crs_6prb(1, 2, pci, rr, ri, kp);
-		for (int i = 0; i < 12; i++) {
-			hr[i] = yr[1][kp[i]] * rr[i] + yi[1][kp[i]] * ri[i];
-			hi[i] = yi[1][kp[i]] * rr[i] - yr[1][kp[i]] * ri[i];
-		}
+		float hr[12], hi[12];
+		int kp[12];
+		est_crs_12(yr[1], yi[1], 1, 2, pci, hr, hi, kp);
 		interp_crs_72(hr, hi, kp, h2r, h2i);
-		pbch_crs_6prb(1, 3, pci, rr, ri, kp);
-		for (int i = 0; i < 12; i++) {
-			hr[i] = yr[1][kp[i]] * rr[i] + yi[1][kp[i]] * ri[i];
-			hi[i] = yi[1][kp[i]] * rr[i] - yr[1][kp[i]] * ri[i];
-		}
+		est_crs_12(yr[1], yi[1], 1, 3, pci, hr, hi, kp);
 		interp_crs_72(hr, hi, kp, h3r, h3i);
 	}
 
@@ -820,6 +860,8 @@ static int pbch_try_mode(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 	int m = 0;
 	int *ks = ws->pbch_ks;
 	for (int l = 0; l < 4; l++) {
+		const float w4 = blend_l4 ? (0.25f * (float)l) : 0.0f;
+		const float w0 = 1.0f - w4;
 		int cnt = 0;
 		for (int k = 0; k < 72; k++) {
 			if ((l == 0 || l == 1) && (k % 3) == vs3) continue;
@@ -831,6 +873,10 @@ static int pbch_try_mode(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 			const float r1r = yr[l][kb], r1i = yi[l][kb];
 			float ha_r = 0.5f * (h0r[ka] + h0r[kb]);
 			float ha_i = 0.5f * (h0i[ka] + h0i[kb]);
+			if (blend_l4) {
+				ha_r = w0 * ha_r + w4 * 0.5f * (h2r[ka] + h2r[kb]);
+				ha_i = w0 * ha_i + w4 * 0.5f * (h2i[ka] + h2i[kb]);
+			}
 			float hb_r = 0.5f * (h1r[ka] + h1r[kb]);
 			float hb_i = 0.5f * (h1i[ka] + h1i[kb]);
 			if (fstd && ((p / 2) & 1) == 0) {
@@ -1107,7 +1153,7 @@ void noradar_synth_lte_pss_sss_mib(uint32_t *words, int n, int sf0_u0_raw, int p
 	}
 	add_ofdm_sym(s_re, s_im, n, sss_u0, NORADAR_FS_16M, sss_r, sss_i, sc62, 62, amp);
 
-	/* 3. CRS for slot 1 (ports 0,1 on l=0; ports 2,3 on l=1) */
+	/* 3. CRS for slot 1 (ports 0,1 on l=0 & l=4; ports 2,3 on l=1) */
 	float cr[12], ci[12];
 	int kp[12], sc12[12];
 	const int p_cnt = (ports == 4) ? 4 : 2;
@@ -1119,6 +1165,12 @@ void noradar_synth_lte_pss_sss_mib(uint32_t *words, int n, int sf0_u0_raw, int p
 		const float pg = (p == 0) ? 1.0f : (p == 1) ? 0.7f : (p == 2) ? 0.85f : 0.6f;
 		add_ofdm_sym(s_re, s_im, n, pbch_u0 + (float)lp * sym_16m,
 			     NORADAR_FS_16M, cr, ci, sc12, 12, amp * pg);
+		if (p < 2) {
+			pbch_crs_6prb(4, p, pci, cr, ci, kp);
+			for (int i = 0; i < 12; i++) sc12[i] = (kp[i] < 36) ? (kp[i] - 36) : (kp[i] - 35);
+			add_ofdm_sym(s_re, s_im, n, pbch_u0 + 4.0f * sym_16m,
+				     NORADAR_FS_16M, cr, ci, sc12, 12, amp * pg);
+		}
 	}
 
 	/* 4. PBCH MIB */

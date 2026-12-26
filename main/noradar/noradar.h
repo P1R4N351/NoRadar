@@ -112,14 +112,16 @@ typedef struct {
 	float sss_y[62][2];
 	float sss_zr[62];
 	float sss_zi[62];
-	float pbch_yr[4][72];
-	float pbch_yi[4][72];
+	float pbch_yr[5][72];
+	float pbch_yi[5][72];
 	float pbch_h[8][72];
 	float pbch_acc[120];
 	int pbch_ks[72];
 	int pbch_wmap[120];
 	int16_t vit_soft[120];
 	int32_t vit_pm[2][64];
+	float *fast_work;   /* optional internal-SRAM 2048-float FFT scratch (NULL => use work) */
+	float *fast_xc;     /* optional internal-SRAM 2048-float FFT scratch (NULL => use xc) */
 	float last_best_pss;
 	bool refs_ready;
 	int g_dir;
@@ -229,6 +231,11 @@ uint64_t noradar_pss_to_pbch_cyc(noradar_layout_t layout, int sf);
 
 /* Wideband 40 MS/s Passive Bistatic Range-Doppler Radar & 4-Port MIMO Multipath Tomograph. */
 int noradar_refine_cp_40m(const uint32_t *words, int n, int nominal_u0, int radius);
+void noradar_autodetect_crs_bw_ports(const uint32_t *s0, int s0_len,
+				     const uint32_t *s1, int s1_len,
+				     float u0_s0, float u0_s1, int pci,
+				     float cfo_hz, noradar_pbr_ws_t *ws,
+				     int *nprb_out, int *ports_out);
 bool noradar_process_cpi(const noradar_pulse_t *pulses, uint16_t n_pulses,
 			 const noradar_mimo_aux_t *mimo_aux, uint16_t n_mimo,
 			 int pci, int nprb, int ports, float prf_hz,
