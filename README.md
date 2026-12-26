@@ -1,0 +1,46 @@
+# NoRadar
+
+**Receive-only Passive Cellular Bistatic Range-Doppler Radar, `40 MS/s` (`18.0 MHz`) 4-Port MIMO Multipath Tomograph, Universal FDD+TDD 4G LTE Cell/MIB Decoder, and Multi-Tower GPS-Disciplined Atomic Clock Reference (`NoChronos`) on a bare ESP32-S3.**
+
+Zero external SDR hardware. Zero dynamic heap in DSP loops. Strictly receive-only (`no_tx.cmake` verified post-link).
+
+## Capabilities (`v1.0.0`)
+
+1. **Universal FDD + TDD 4G LTE Cell Search & 1/2/4-Port PBCH/MIB (`main/noradar/noradar_lte.c`)**
+   - `16 MS/s` -> CIC2 `/16` (`1.000 MS/s`) FFT PSS search (Zadoff-Chu roots `{25, 29, 34}`), arbitrary `mix_hz` offset tuning, 4-block phase-discriminator CFO refinement (`~15 Hz`).
+   - Coherent 4-layout SSS detector (`FDD_NORM`, `FDD_EXT`, `TDD_NORM`, `TDD_EXT`; all `168` $N_{\text{ID}}^{(1)}$ groups, both frame halves).
+   - 3GPP TS 36.211 §6.3.4.3 exact **2-port SFBC and 4-port SFBC-FSTD** PBCH demodulation, 3-copy wrap-around tail-biting Viterbi (`K=7`, `0133/0171/0165`), CRC16 XOR port mask (`1`, `2`, `4` ports).
+2. **`40 MS/s` (`18.0 MHz`) Coherent Passive Bistatic Range-Doppler Radar & 4-Port MIMO Tomography (`main/noradar/noradar_pbr.c`)**
+   - `M = 128` coherent pulses (`640 ms` CPI @ `PRF = 200 Hz`, `T_PRI = 5.0 ms`; graceful fallback to `64`/`32`).
+   - `256`-pt Tukey-tapered IFFT across `200` CRS pilots (`90 kHz` spacing) -> **`13.01 m/tap`** bistatic excess range (`0 .. 611.6 m` PDP, `0 .. 403 m` RD map).
+   - Direct-path self-referencing + cross-pilot fractional delay slope cancellation removes arbitrary `±180°` per-pulse LO phase jumps, achieving **`21.1 dB` coherent integration gain** across 128 pulses (theoretical ideal: `21.07 dB`).
+   - MTI linear-trend clutter canceller + `M`-pt Hann Doppler FFT (`1.5625 Hz/bin`) + 2D CA-CFAR moving-target detector (`±100 Hz` full span, `±50.6 km/h` at `2.13 GHz`).
+   - 4-port MIMO CRS spatial power decomposition (`Ports 0..3`).
+
+## Host Verification (`-Wall -Wextra -Werror -Wconversion`)
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror -Wconversion -Wno-sign-conversion \
+   -o /tmp/noradar_test tests/noradar_test.c \
+   main/noradar/noradar_lte.c main/noradar/noradar_pbr.c -lm && /tmp/noradar_test
+```
+
+Verified output:
+- `FDD 4-port: ok=1 pci=317 nprb=100 ports=4 sfn=742 (exp 742) cfo=18404Hz`
+- `TDD 2-port: ok=1 pci=122 nprb=50 ports=2 sfn=309 (exp 309) cfo=-12083Hz`
+- `PDP (dR=13.01m): 0m=0.0dB | 65m(t5)=-10.7dB | 234m(t18)=-15.9dB | tau_rms=134.9ns | MIMO=[0.0,-2.4,-5.6,-7.4]dB`
+- `RD radar (random +-180deg LO): coh=21.1dB clutter_supp=26.5dB snr=70.8dB | peak0: R=104.1m fD=+18.75Hz SNR=31.7dB`
+- `6/6 Delta #27 fault injections`
+
+## Build (ESP-IDF v6.1.1)
+
+```sh
+source /path/to/esp-idf-v6.1.1/export.sh
+idf.py set-target esp32s3 && idf.py build
+```
+
+Integrated live with full 6th-floor SenseCAP Watcher datasets in [`P1R4N351/Piranesi-SDR-Suite`](https://github.com/P1R4N351/Piranesi-SDR-Suite).
+
+## License
+
+AGPL-3.0-or-later

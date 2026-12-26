@@ -1,0 +1,170 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Host verification suite for NoRadar v1.0.0:
+ * 1. Universal FDD + TDD 4-port SFBC-FSTD LTE PSS/SSS/MIB E2E
+ * 2. Wideband 40 MS/s 3-path multipath tomography (0 m, 65 m, 234 m)
+ * 3. Direct-path self-referenced Range-Doppler radar under +-180 deg random LO phase jumps
+ * 4. 6/6 Delta #27 fault injections */
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../main/noradar/noradar.h"
+
+static noradar_lte_ws_t g_lte_ws;
+static noradar_pbr_ws_t g_pbr_ws;
+static noradar_pulse_t g_pulses[NORADAR_RD_MAX_PULSES];
+static noradar_mimo_aux_t g_mimo[NORADAR_MIMO_PULSES];
+static uint32_t g_iq[24000];
+
+static uint32_t t_rng(uint32_t *st)
+{
+	uint32_t x = *st;
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	*st = x;
+	return x;
+}
+
+static float t_randn(uint32_t *st)
+{
+	const float u1 = ((float)(t_rng(st) & 0xFFFFFFU) + 1.0f) / 16777217.0f;
+	const float u2 = ((float)(t_rng(st) & 0xFFFFFFU) + 1.0f) / 16777217.0f;
+	return sqrtf(-2.0f * logf(u1)) * cosf(6.28318530717958647692f * u2);
+}
+
+static void test_fdd_tdd_4port_mib(void)
+{
+	noradar_lte_init(&g_lte_ws);
+	uint32_t seed = 0x13579BDFU;
+
+	/* Case A: FDD Normal CP, 4-port SFBC-FSTD, 100 PRB, PCI=317, SFN=742, +18.42 kHz CFO */
+	const int sf0_fdd = 2200;
+	noradar_synth_lte_pss_sss_mib(g_iq, 16384, sf0_fdd, 317, NORADAR_FDD_NORMAL,
+				      0, 100, 4, 742, 18420.0f, 38.0f, 12.0f, &seed);
+	noradar_cell_t found[4];
+	int nf = noradar_identify_16m(&g_lte_ws, g_iq, 16384, 0.0f, 11, found, 4);
+	assert(nf >= 1);
+	assert(found[0].pci == 317 && found[0].layout == NORADAR_FDD_NORMAL && found[0].sf == 0);
+	assert(fabsf(found[0].cfo_hz - 18420.0f) < 600.0f);
+	const int pbch_fdd = found[0].pss_raw_pos + (int)(noradar_pss_to_pbch_cyc(found[0].layout, found[0].sf) / 15ULL);
+	int ok = noradar_decode_mib_16m(&g_lte_ws, g_iq, 16384, pbch_fdd, found[0].pci,
+					found[0].cfo_hz, &found[0]);
+	printf("  FDD 4-port: ok=%d pci=%d nprb=%d ports=%d sfn=%d (exp 742) cfo=%.0fHz\n",
+	       ok, found[0].pci, found[0].nprb, found[0].ports, found[0].sfn, (double)found[0].cfo_hz);
+	assert(ok == 1 && found[0].nprb == 100 && found[0].ports == 4 && found[0].sfn == 742);
+
+	/* Case B: TDD Normal CP, 2-port SFBC, 50 PRB, PCI=122, SFN=309, -12.1 kHz CFO */
+	const int sf0_tdd = 1000;
+	noradar_synth_lte_pss_sss_mib(g_iq, 24000, sf0_tdd, 122, NORADAR_TDD_NORMAL,
+				      0, 50, 2, 309, -12100.0f, 38.0f, 12.0f, &seed);
+	nf = noradar_identify_16m(&g_lte_ws, g_iq + 8000, 16000, 0.0f, 11, found, 4);
+	assert(nf >= 1);
+	assert(found[0].pci == 122 && found[0].layout == NORADAR_TDD_NORMAL && found[0].sf == 0);
+	/* TDD PBCH sits 19744 Ts (-10283.3 samples @ 16M) before PSS inside same frame. */
+	const int pbch_tdd = (8000 + found[0].pss_raw_pos) - 10283;
+	ok = noradar_decode_mib_16m(&g_lte_ws, g_iq, 24000, pbch_tdd, found[0].pci,
+				    found[0].cfo_hz, &found[0]);
+	printf("  TDD 2-port: ok=%d pci=%d nprb=%d ports=%d sfn=%d (exp 309) cfo=%.0fHz\n",
+	       ok, found[0].pci, found[0].nprb, found[0].ports, found[0].sfn, (double)found[0].cfo_hz);
+	assert(ok == 1 && found[0].nprb == 50 && found[0].ports == 2 && found[0].sfn == 309);
+	printf("[PASS] Universal FDD+TDD 1/2/4-port LTE cell search & MIB E2E\n");
+}
+
+static void test_multipath_tomography(void)
+{
+	uint32_t seed = 0x2468ACE1U;
+	const float paths_m[3] = { 0.0f, 65.0f, 234.0f };
+	const float paths_a[3] = { 1.0f, 0.355f, 0.158f }; /* 0 dB, -9 dB, -16 dB */
+	noradar_synth_radar_cpi(g_pulses, 32U, g_mimo, 4U, 317, 100, 4, 200.0f,
+				paths_m, paths_a, 3, 0.0f, 0.0f, 0.0f, 3.0f, false, &seed);
+	noradar_result_t res;
+	assert(noradar_process_cpi(g_pulses, 32U, g_mimo, 4U, 317, 100, 4, 200.0f,
+				   0.0f, &g_pbr_ws, &res));
+	/* Verify 0 m (tap 0), 65 m (tap 5), and 234 m (tap 18) peaks! */
+	const int tap1 = (int)lrintf(65.0f / res.range_res_m);
+	const int tap2 = (int)lrintf(234.0f / res.range_res_m);
+	printf("  PDP (dR=%.2fm): 0m=%.1fdB | %dm(t%d)=%.1fdB | %dm(t%d)=%.1fdB | tau_rms=%.1fns | MIMO=[%.1f,%.1f,%.1f,%.1f]dB\n",
+	       (double)res.range_res_m, (double)res.pdp_p0_db[0],
+	       (int)((float)tap1 * res.range_res_m), tap1, (double)res.pdp_p0_db[tap1],
+	       (int)((float)tap2 * res.range_res_m), tap2, (double)res.pdp_p0_db[tap2],
+	       (double)res.tau_rms_ns,
+	       (double)res.mimo_db[0], (double)res.mimo_db[1],
+	       (double)res.mimo_db[2], (double)res.mimo_db[3]);
+	assert(fabsf(res.pdp_p0_db[0]) < 0.5f);
+	assert(res.pdp_p0_db[tap1] > -12.0f && res.pdp_p0_db[tap1] < -6.0f);
+	assert(res.pdp_p0_db[tap2] > -20.0f && res.pdp_p0_db[tap2] < -12.0f);
+	assert(res.mimo_db[2] > -15.0f && res.mimo_db[3] > -15.0f);
+	printf("[PASS] Wideband 40 MS/s 3-path multipath & 4-port MIMO tomography\n");
+}
+
+static void test_bistatic_radar_random_lo_phase(void)
+{
+	uint32_t seed = 0xCAFEBABEU;
+	const float paths_m[2] = { 0.0f, 52.0f };
+	const float paths_a[2] = { 1.0f, 0.30f };
+	/* Inject +-180 deg random per-pulse LO phase jumps + weak -28 dB moving target at 104 m, +18.75 Hz! */
+	noradar_synth_radar_cpi(g_pulses, 128U, g_mimo, 8U, 317, 100, 4, 200.0f,
+				paths_m, paths_a, 2, 104.0f, 18.75f, 0.04f, 1.5f, true, &seed);
+	noradar_result_t res;
+	assert(noradar_process_cpi(g_pulses, 128U, g_mimo, 8U, 317, 100, 4, 200.0f,
+				   0.0f, &g_pbr_ws, &res));
+	assert(res.n_peaks >= 1U);
+	printf("  RD radar (random +-180deg LO): coh=%.1fdB clutter_supp=%.1fdB snr=%.1fdB | peak0: R=%.1fm fD=%+.2fHz SNR=%.1fdB\n",
+	       (double)res.coherence_db, (double)res.clutter_supp_db, (double)res.direct_snr_db,
+	       (double)res.peaks[0].range_m, (double)res.peaks[0].doppler_hz, (double)res.peaks[0].snr_db);
+	assert(res.coherence_db > 18.0f);
+	assert(res.clutter_supp_db > 25.0f); /* capped by -28 dB moving target residual */
+	assert(fabsf(res.peaks[0].range_m - 104.0f) <= 13.5f);
+	assert(fabsf(res.peaks[0].doppler_hz - 18.75f) <= 2.0f);
+	assert(res.peaks[0].snr_db > 15.0f);
+	printf("[PASS] Coherent bistatic Range-Doppler radar under +-180 deg random LO phase\n");
+}
+
+static void test_fault_injections(void)
+{
+	noradar_cell_t cells[2];
+	noradar_result_t res;
+	/* 1. NULL pointers */
+	assert(noradar_identify_16m(NULL, g_iq, 16384, 0.0f, 4, cells, 2) == 0);
+	assert(!noradar_process_cpi(NULL, 128U, NULL, 0U, 0, 100, 2, 200.0f, 0.0f, &g_pbr_ws, &res));
+	/* 2. Short buffers */
+	assert(noradar_identify_16m(&g_lte_ws, g_iq, 500, 0.0f, 4, cells, 2) == 0);
+	assert(!noradar_process_cpi(g_pulses, 16U, NULL, 0U, 0, 100, 2, 200.0f, 0.0f, &g_pbr_ws, &res));
+	/* 3. All zeros */
+	memset(g_iq, 0, sizeof(g_iq));
+	assert(noradar_identify_16m(&g_lte_ws, g_iq, 16384, 0.0f, 4, cells, 2) == 0);
+	/* 4. Pure Gaussian noise (zero false LTE cells) */
+	uint32_t rng = 0xDEADBEEFU;
+	for (int k = 0; k < 16384; k++) {
+		int32_t ii = (int32_t)(120.0f * t_randn(&rng));
+		int32_t qq = (int32_t)(120.0f * t_randn(&rng));
+		if (ii > 511) ii = 511;
+		if (ii < -512) ii = -512;
+		if (qq > 511) qq = 511;
+		if (qq < -512) qq = -512;
+		g_iq[k] = ((((uint32_t)ii) & 0x3FFU) << 10) | (((uint32_t)qq) & 0x3FFU);
+	}
+	assert(noradar_identify_16m(&g_lte_ws, g_iq, 16384, 0.0f, 4, cells, 2) == 0);
+	/* 5. Invalid PCI / PRB / PRF */
+	assert(!noradar_process_cpi(g_pulses, 32U, NULL, 0U, 504, 100, 2, 200.0f, 0.0f, &g_pbr_ws, &res));
+	assert(!noradar_process_cpi(g_pulses, 32U, NULL, 0U, 10, 120, 2, 200.0f, 0.0f, &g_pbr_ws, &res));
+	/* 6. Clipped rail IQ */
+	for (int k = 0; k < 16384; k++) g_iq[k] = 0x0007FDFFU;
+	assert(noradar_identify_16m(&g_lte_ws, g_iq, 16384, 0.0f, 4, cells, 2) == 0);
+	printf("[PASS] 6/6 Delta #27 fault injections\n");
+}
+
+int main(void)
+{
+	printf("=== NoRadar v1.0.0 (Passive Cellular Bistatic Radar + MIMO + FDD/TDD LTE) Host Suite ===\n");
+	test_fdd_tdd_4port_mib();
+	test_multipath_tomography();
+	test_bistatic_radar_random_lo_phase();
+	test_fault_injections();
+	printf("ALL NORADAR TESTS PASSED\n");
+	return 0;
+}
