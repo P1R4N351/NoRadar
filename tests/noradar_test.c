@@ -215,13 +215,56 @@ static void test_fault_injections(void)
 	printf("[PASS] 6/6 Delta #27 fault injections\n");
 }
 
+static void test_dual_carrier_80m_superres(void)
+{
+	static noradar_ap_pulse_t ap_pulses[NORADAR_AP_MAX_PULSES];
+	static noradar_ap_ws_t ap_ws;
+	uint32_t seed = 0x778899AAU;
+	noradar_ap_result_t res;
+
+	/* Part A: Pure direct-path inter-carrier sync delay calibration (+18.0 ns). */
+	const float p0_m[1] = { 0.0f };
+	const float p0_a[1] = { 1.0f };
+	noradar_synth_dual80_cpi(ap_pulses, 64U, 94, 25, -15.0e6f, 25, +15.0e6f, 200.0f,
+				 p0_m, p0_a, 1, 18.0f, 2.0f, true, &seed);
+	assert(noradar_process_dual80_cpi(ap_pulses, 64U, 94, 25, -15.0e6f, 94, 25, +15.0e6f,
+					  0.0f, 200.0f, &ap_ws, &res));
+	printf("  NoAperture sync: xcoh=%.1fdB dt=%.1fns (exp 18.0)\n",
+	       (double)res.xcoh_db, (double)res.sync_dt_ns);
+	assert(res.dual_lock && res.xcoh_db >= 16.5f && fabsf(res.sync_dt_ns - 18.0f) <= 2.5f);
+
+	/* Part B: Two-path super-resolution (0.0 m & 24.4 m @ -7.5 dB inside 5 MHz mainlobe!). */
+	const float paths_m[2] = { 0.0f, 24.4f };
+	const float paths_a[2] = { 1.0f, 0.42f };
+	noradar_synth_dual80_cpi(ap_pulses, 64U, 94, 25, -15.0e6f, 25, +15.0e6f, 200.0f,
+				 paths_m, paths_a, 2, 0.0f, 2.0f, true, &seed);
+	assert(noradar_process_dual80_cpi(ap_pulses, 64U, 94, 25, -15.0e6f, 94, 25, +15.0e6f,
+					  0.0f, 200.0f, &ap_ws, &res));
+	printf("  NoAperture 80M: dual=%d coh=[%.1f,%.1f]dB xcoh=%.1fdB fwhm=%.1fm -> %.1fm (%.1fx) peaks=%u\n",
+	       res.dual_lock ? 1 : 0, (double)res.coh1_db, (double)res.coh2_db,
+	       (double)res.xcoh_db, (double)res.fwhm_single_m, (double)res.fwhm_clean_m,
+	       (double)(res.fwhm_single_m / (res.fwhm_clean_m + 1e-6f)),
+	       (unsigned)res.n_peaks);
+	for (uint8_t i = 0U; i < res.n_peaks; i++) {
+		printf("    peak%u: R=%.1fm rel=%.1fdB\n", (unsigned)i,
+		       (double)res.peaks[i].range_m, (double)res.peaks[i].rel_db);
+	}
+	assert(res.dual_lock);
+	assert(res.fwhm_single_m > 50.0f);   /* Delta #27 single-carrier control: blurred >50 m! */
+	assert(res.fwhm_clean_m <= 12.0f);   /* Dual-carrier CLEAN: <=12 m! */
+	assert(res.n_peaks >= 2U);
+	assert(fabsf(res.peaks[1].range_m - 24.4f) <= 5.0f);
+	printf("[PASS] 80 MS/s dual-carrier interferometer & 1D CLEAN super-resolution\n");
+}
+
 int main(void)
 {
-	printf("=== NoRadar v1.1.0 (Passive Cellular Bistatic Radar + 2-Phase MTI + MIMO + FDD/TDD LTE) Host Suite ===\n");
+	printf("=== NoRadar v1.2.0 (Passive Cellular Bistatic Radar + 2-Phase MTI + 80M NoAperture) Host Suite ===\n");
 	test_fdd_tdd_4port_mib();
 	test_multipath_tomography();
 	test_bistatic_radar_random_lo_phase();
 	test_subframe_alternation_mti();
+	test_dual_carrier_80m_superres();
 	test_fault_injections();
 	printf("ALL NORADAR TESTS PASSED\n");
 	return 0;

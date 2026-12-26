@@ -4,7 +4,7 @@
 
 Zero external SDR hardware. Zero dynamic heap in DSP loops. Strictly receive-only (`no_tx.cmake` verified post-link).
 
-## Capabilities (`v1.1.0`)
+## Capabilities (`v1.2.0`)
 
 1. **Universal FDD + TDD 4G LTE Cell Search & 1/2/4-Port PBCH/MIB (`main/noradar/noradar_lte.c`)**
    - `16 MS/s` -> CIC2 `/16` (`1.000 MS/s`) FFT PSS search (Zadoff-Chu roots `{25, 29, 34}`), arbitrary `mix_hz` offset tuning, 4-block phase-discriminator CFO refinement (`~15 Hz`).
@@ -16,6 +16,10 @@ Zero external SDR hardware. Zero dynamic heap in DSP loops. Strictly receive-onl
    - Direct-path self-referencing + cross-pilot fractional delay slope cancellation removes arbitrary `±180°` per-pulse LO phase jumps, achieving **`21.1 dB` coherent integration gain** across 128 pulses (theoretical ideal: `21.07 dB`).
    - Two-phase parity-deinterleaved MTI clutter canceller (independent DC + linear trend removal on even `sf0`/`ns=0` and odd `sf5`/`ns=10` pulses to suppress both `0 Hz` clutter and the `±PRF/2` subframe alternation line) + `M`-pt Hann Doppler FFT (`1.5625 Hz/bin`) + 2D CA-CFAR moving-target detector (`±100 Hz` full span, `±50.6 km/h` at `2.13 GHz`).
    - 4-port MIMO CRS spatial power decomposition (`Ports 0..3`).
+3. **`80 MS/s` Single-LO Dual-Carrier Interferometer & 1D Complex CLEAN Super-Resolution (`NoAperture`)**
+   - Captures two co-located carriers separated by `30.0 MHz` (e.g., `-15 MHz` and `+15 MHz` inside one `80 MS/s` `48 MHz` LPF window) simultaneously (`0.000 s` skew, 1:1 RX LO phase-noise cancellation in `phi2 - phi1`).
+   - Exact `4096`-pt `15 kHz`-grid (`61.44 MHz`, `4.8794 m/tap`) Complex Hogbom CLEAN (`80` iters, `gain = 0.20`) resolves multipath inside a single `5 MHz` mainlobe (`fwhm: 92.6 m -> 6.3 m`, `14.8x`, `peak1: 24.4 m`).
+   - Measures inter-carrier sync delay `sync_dt_ns` (`18.2 ns` vs `18.0 ns` true, `0.2 ns` error) and cross-carrier phase coherence `xcoh_db` (`18.1 dB`).
 
 ## Host Verification (`-Wall -Wextra -Werror -Wconversion`)
 
@@ -30,6 +34,9 @@ Verified output:
 - `TDD 2-port: ok=1 pci=122 nprb=50 ports=2 sfn=309 (exp 309) cfo=-12083Hz`
 - `PDP (dR=13.01m): 0m=0.0dB | 65m(t5)=-10.7dB | 234m(t18)=-15.9dB | tau_rms=134.9ns | MIMO=[0.0,-2.4,-5.6,-7.4]dB`
 - `RD radar (random +-180deg LO): coh=21.1dB clutter_supp=26.5dB snr=70.8dB | peak0: R=104.1m fD=+18.75Hz SNR=31.7dB`
+- `2-phase MTI (sf0/sf5 -10dB @ 39m): coh=21.1dB supp=26.7dB | peak0: R=104.1m fD=+18.75Hz SNR=31.4dB`
+- `NoAperture sync: xcoh=18.1dB dt=18.2ns (exp 18.0)`
+- `NoAperture 80M: dual=1 coh=[18.1,18.1]dB xcoh=18.1dB fwhm=92.6m -> 6.3m (14.8x) peaks=4 (peak0=0.0m 0.0dB, peak1=24.4m -11.8dB)`
 - `6/6 Delta #27 fault injections`
 
 ## Build (ESP-IDF v6.1.1)

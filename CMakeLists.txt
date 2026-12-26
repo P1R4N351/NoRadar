@@ -19,7 +19,7 @@ foreach(map "${home_dir}=~" "${idf_dir}=/IDF" "${repo}=.")
   endif()
 endforeach()
 
-set(PROJECT_VER "1.1.0")
+set(PROJECT_VER "1.2.0")
 project(noradar)
 
 add_custom_command(TARGET ${CMAKE_PROJECT_NAME}.elf POST_BUILD
