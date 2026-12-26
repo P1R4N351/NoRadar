@@ -107,6 +107,18 @@ typedef struct {
 	float soft[480];
 	float llr[120];
 	uint64_t tb[3 * 40];
+	float sss_h[62][2];
+	float sss_y[62][2];
+	float sss_zr[62];
+	float sss_zi[62];
+	float pbch_yr[4][72];
+	float pbch_yi[4][72];
+	float pbch_h[8][72];
+	float pbch_acc[120];
+	int pbch_ks[72];
+	int pbch_wmap[120];
+	int16_t vit_soft[120];
+	int32_t vit_pm[2][64];
 	bool refs_ready;
 	int g_dir;
 } noradar_lte_ws_t;
@@ -174,6 +186,7 @@ typedef struct {
 	int kpos_p0[NORADAR_MAX_CRS];
 	int kpos_p1[NORADAR_MAX_CRS];
 	float hann_d[NORADAR_RD_MAX_PULSES];
+	float rd_tmp[NORADAR_RD_CROP_R * NORADAR_RD_CROP_D];
 } noradar_pbr_ws_t;
 
 /* Common primitives (prefixed noradar_ to avoid collisions). */
@@ -192,8 +205,8 @@ void noradar_pss_refine(noradar_lte_ws_t *ws, const float *x, int n,
 			noradar_pss_cand_t *c);
 float noradar_pss_peak(noradar_lte_ws_t *ws, const float *x, int n,
 		       int nid2, float cfo_hz);
-void noradar_sss_detect(const float *x, int n, const noradar_pss_cand_t *pss,
-			noradar_sss_hit_t *hit);
+void noradar_sss_detect(noradar_lte_ws_t *ws, const float *x, int n,
+			const noradar_pss_cand_t *pss, noradar_sss_hit_t *hit);
 int noradar_identify_16m(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 			 float mix_hz, int shifts, noradar_cell_t *out, int max_out);
 /* Decode PBCH/MIB from a 16 MS/s burst where slot 1 sym 0 useful start is at pbch_u0_raw.

@@ -452,12 +452,15 @@ static bool extract_62_tones(const float *x, int n, float t, float cfo, float y[
 	return true;
 }
 
-void noradar_sss_detect(const float *x, int n, const noradar_pss_cand_t *pss,
-			noradar_sss_hit_t *hit)
+void noradar_sss_detect(noradar_lte_ws_t *ws, const float *x, int n,
+			const noradar_pss_cand_t *pss, noradar_sss_hit_t *hit)
 {
-	if (!x || !pss || !hit) return;
+	if (!ws || !x || !pss || !hit) return;
 	memset(hit, 0, sizeof(*hit));
-	float h[62][2], y[62][2], zr[62], zi[62];
+	float (*h)[2] = ws->sss_h;
+	float (*y)[2] = ws->sss_y;
+	float *zr = ws->sss_zr;
+	float *zi = ws->sss_zi;
 	if (!extract_62_tones(x, n, (float)pss->pos, pss->cfo_hz, h)) return;
 	for (int k = 0; k < 62; k++) {
 		float dr = 0.0f, di = 0.0f;
@@ -544,7 +547,7 @@ int noradar_identify_16m(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 			noradar_pss_refine(ws, ws->x1, n1, &b);
 			const bool half = (b.metric > a.metric);
 			noradar_sss_hit_t s;
-			noradar_sss_detect(half ? ws->x1 : ws->x0, half ? n1 : n0,
+			noradar_sss_detect(ws, half ? ws->x1 : ws->x0, half ? n1 : n0,
 					   half ? &b : &a, &s);
 			if (s.metric > best_s.metric) {
 				best_p = half ? b : a;
@@ -686,9 +689,10 @@ static unsigned crc16_lte(const uint8_t *bits, int len)
 	return crc;
 }
 
-static void tb_viterbi_40(const float llr[120], uint64_t tb[120], uint8_t out[40])
+static void tb_viterbi_40(noradar_lte_ws_t *ws, const float llr[120], uint8_t out[40])
 {
-	int16_t soft[120];
+	int16_t *soft = ws->vit_soft;
+	uint64_t *tb = ws->tb;
 	float peak = 1e-12f;
 	for (int i = 0; i < 120; i++) {
 		const float m = fabsf(llr[i]);
@@ -704,10 +708,9 @@ static void tb_viterbi_40(const float llr[120], uint64_t tb[120], uint8_t out[40
 				      (parity7(reg & 0171U) << 1) |
 				      (parity7(reg & 0165U) << 2));
 	}
-	int32_t pm_buf[2][64];
-	memset(pm_buf, 0, sizeof(pm_buf));
-	int32_t *prev = pm_buf[0];
-	int32_t *next = pm_buf[1];
+	memset(ws->vit_pm, 0, sizeof(ws->vit_pm));
+	int32_t *prev = ws->vit_pm[0];
+	int32_t *next = ws->vit_pm[1];
 	for (int copy = 0; copy < 3; copy++) {
 		for (int i = 0; i < 40; i++) {
 			const int16_t *in = &soft[3 * i];
@@ -762,14 +765,18 @@ static int pbch_try_mode(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 	const float mq = sq / (float)n;
 	const float sym_step_16m = 2192.0f * (16.0f / 30.72f); /* 1141.6667 */
 
-	float yr[4][72], yi[4][72];
+	float (*yr)[72] = ws->pbch_yr;
+	float (*yi)[72] = ws->pbch_yi;
 	for (int l = 0; l < 4; l++) {
 		dft_pbch_tones(words, n, u0_raw + (float)l * sym_step_16m, u0_raw, cfo_hz,
 			       mi, mq, yr[l], yi[l]);
 	}
 	float rr[12], ri[12], hr[12], hi[12];
 	int kp[12];
-	float h0r[72], h0i[72], h1r[72], h1i[72], h2r[72], h2i[72], h3r[72], h3i[72];
+	float *h0r = ws->pbch_h[0], *h0i = ws->pbch_h[1];
+	float *h1r = ws->pbch_h[2], *h1i = ws->pbch_h[3];
+	float *h2r = ws->pbch_h[4], *h2i = ws->pbch_h[5];
+	float *h3r = ws->pbch_h[6], *h3i = ws->pbch_h[7];
 
 	pbch_crs_6prb(0, 0, pci, rr, ri, kp);
 	for (int i = 0; i < 12; i++) {
@@ -802,8 +809,9 @@ static int pbch_try_mode(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 
 	const int vs3 = (pci % 6) % 3;
 	int m = 0;
+	int *ks = ws->pbch_ks;
 	for (int l = 0; l < 4; l++) {
-		int ks[72], cnt = 0;
+		int cnt = 0;
 		for (int k = 0; k < 72; k++) {
 			if ((l == 0 || l == 1) && (k % 3) == vs3) continue;
 			ks[cnt++] = k;
@@ -835,7 +843,8 @@ static int pbch_try_mode(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 	}
 	if (m != 480) return 0;
 
-	int wmap[120], nw = 0;
+	int *wmap = ws->pbch_wmap;
+	int nw = 0;
 	for (int j = 0; j < 3; j++) {
 		for (int col = 0; col < 32; col++) {
 			for (int row = 0; row < 2; row++) {
@@ -850,14 +859,14 @@ static int pbch_try_mode(noradar_lte_ws_t *ws, const uint32_t *words, int n,
 	static const int ports_tab[3] = { 1, 2, 4 };
 	static const int bw_tab[6] = { 6, 15, 25, 50, 75, 100 };
 
+	float *acc = ws->pbch_acc;
 	for (int seg = 0; seg < 4; seg++) {
 		for (int i = 0; i < 480; i++) ws->gold[i] = noradar_gold_bit(&x1, &x2) ? -1.0f : 1.0f;
-		float acc[120];
-		memset(acc, 0, sizeof(acc));
+		memset(acc, 0, sizeof(ws->pbch_acc));
 		for (int e = 0; e < 480; e++) acc[e % 120] += ws->soft[e] * ws->gold[e];
 		for (int i = 0; i < 120; i++) ws->llr[wmap[i]] = acc[i];
 		uint8_t bits[40];
-		tb_viterbi_40(ws->llr, ws->tb, bits);
+		tb_viterbi_40(ws, ws->llr, bits);
 		const unsigned crc = crc16_lte(bits, 24);
 		unsigned rx_crc = 0U;
 		for (int i = 0; i < 16; i++) rx_crc = (rx_crc << 1) | (unsigned)bits[24 + i];

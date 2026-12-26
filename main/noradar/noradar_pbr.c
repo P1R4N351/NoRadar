@@ -291,7 +291,7 @@ static void compute_mti_rd_cfar(uint16_t M, noradar_pbr_ws_t *ws, noradar_result
 	}
 
 	/* Build compact 16x16 RD crop (2-tap max-pool 0..403 m x 2-bin max-pool -25..+25 Hz). */
-	float rd_tmp[NORADAR_RD_CROP_R * NORADAR_RD_CROP_D];
+	float *rd_tmp = ws->rd_tmp;
 	const int d_span = (M >= 32U) ? 16 : (int)(M / 2U);
 	for (int r = 0; r < NORADAR_RD_CROP_R; r++) {
 		for (int c = 0; c < NORADAR_RD_CROP_D; c++) {
