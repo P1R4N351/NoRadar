@@ -48,6 +48,12 @@ idf.py set-target esp32s3 && idf.py build
 
 Integrated live with full 6th-floor SenseCAP Watcher datasets in [`P1R4N351/Piranesi-SDR-Suite`](https://github.com/P1R4N351/Piranesi-SDR-Suite).
 
+## `v1.2.2` — Central 6-PRB CRS Gold-Sequence Fix
+
+- Fixed `pbch_crs_6prb()` in `main/noradar/noradar_lte.c` to skip `2 * (110 - 6) = 208` Gold bits instead of `416` per 3GPP TS 36.211 §6.10.1.2 (each QPSK pilot consumes two Gold bits).
+- Added `test_pbch_crs_6prb_reference()` with three independent TS 36.211 §6.10.1.2 / §7.2 slot-1 vectors (`0x72863f`, `0xfa11f0`, `0xf6b1ac`); all failed on `416` and pass on `208`.
+- **Paired live MIB check (identical `16 MS/s` captures vs independent reference):** patched `208` matched BW, ports, and SFN on `1937.5 MHz` (`75-PRB`, `2-port`) and `2605.0 MHz` (`100-PRB`, `4-port`), while unpatched `416` passed `0/3`. Both builds missed `2120.0 MHz` despite reference lock (likely `cp_ok` fallback gap when `|u0_cp - pbch_u0_raw| > 16`; logged candidly as `2/3`).
+
 ## License
 
 AGPL-3.0-or-later

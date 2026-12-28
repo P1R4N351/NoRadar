@@ -36,6 +36,33 @@ static float t_randn(uint32_t *st)
 	return sqrtf(-2.0f * logf(u1)) * cosf(6.28318530717958647692f * u2);
 }
 
+static void test_pbch_crs_6prb_reference(void)
+{
+	/* TS 36.211 6.10.1 and 7.2 known answers for slot 1. Bit 0 is the
+	 * first in-phase sign; each following quadrature sign is the next bit. */
+	static const struct {
+		int pci, sym, port, first_k;
+		uint32_t signs;
+	} vectors[] = {
+		{ 317, 0, 0, 5, 0x72863fU },
+		{ 317, 1, 2, 2, 0xfa11f0U },
+		{ 122, 4, 1, 2, 0xf6b1acU },
+	};
+	for (size_t j = 0; j < sizeof(vectors) / sizeof(vectors[0]); j++) {
+		float re[12], im[12];
+		int kpos[12];
+		noradar_test_pbch_crs_6prb(vectors[j].sym, vectors[j].port, vectors[j].pci,
+					 re, im, kpos);
+		for (unsigned i = 0; i < 12U; i++) {
+			const float r = (vectors[j].signs & (1U << (2U * i))) ? -0.70710678f : 0.70710678f;
+			const float q = (vectors[j].signs & (1U << (2U * i + 1U))) ? -0.70710678f : 0.70710678f;
+			assert(fabsf(re[i] - r) < 1e-6f && fabsf(im[i] - q) < 1e-6f);
+			assert(kpos[i] == vectors[j].first_k + 6 * (int)i);
+		}
+	}
+	printf("[PASS] Central six-PRB CRS matches independent LTE reference vectors\n");
+}
+
 static void test_fdd_tdd_4port_mib(void)
 {
 	noradar_lte_init(&g_lte_ws);
@@ -285,6 +312,7 @@ static void test_dual_carrier_80m_superres(void)
 int main(void)
 {
 	printf("=== NoRadar v1.2.1 (Passive Cellular Bistatic Radar + 2-Phase MTI + 80M NoAperture) Host Suite ===\n");
+	test_pbch_crs_6prb_reference();
 	test_fdd_tdd_4port_mib();
 	test_multipath_tomography();
 	test_bistatic_radar_random_lo_phase();
